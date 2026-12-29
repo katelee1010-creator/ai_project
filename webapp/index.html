@@ -1,0 +1,171 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>팩토리 패트롤 | 청주공고 AI설비과</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#091422;color:#eff6ff;font:16px 'Malgun Gothic',sans-serif}main{width:min(1260px,96%);margin:22px auto}header,footer,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{margin-bottom:18px}h1{font-size:32px;letter-spacing:-2px;margin:4px 0}small,b{color:#64edce;font-weight:bold}small{letter-spacing:1px}header div:first-child{margin-right:auto}strong{font: bold 30px monospace;color:#ffce60}header div+div,aside,details{border:1px solid #32455c;border-radius:14px;background:#132338;padding:14px}section{display:grid;grid-template-columns:1fr 264px;gap:16px}canvas{width:100%;display:block;border-radius:12px;image-rendering:pixelated}button,input{font:inherit;padding:10px;border:1px solid #46607a;background:#213853;color:white;border-radius:8px;font-weight:bold;cursor:pointer}button:hover{border-color:#6cffe0}#play{background:#63edcf;color:#092634;padding:17px 26px;font-size:19px}aside{display:flex;flex-direction:column;gap:12px}#msg{font-size:20px;font-weight:bold;line-height:1.5;min-height:90px}#lcd{background:#aedbb4;color:#163532;font:bold 20px monospace;padding:10px;border:5px solid #07121c;white-space:pre}#lamp{font-size:22px}video{width:100%;height:130px;background:#081321;object-fit:contain;transform:scaleX(-1)}#camBox{position:relative}#hint{position:absolute;inset:40% 0;text-align:center;color:#9db3c9}footer{padding:14px 0;color:#bcd0e5}footer span{margin-right:auto}summary{cursor:pointer;font-weight:bold}input{width:min(100%,480px);cursor:text}p{line-height:1.65;color:#bdd1e7}#error{color:#ffb48e}progress{width:48%;accent-color:#59ebca}#scores{font:15px monospace;line-height:1.6}#scores span{display:inline-block;width:58px} @media(max-width:900px){section{grid-template-columns:1fr}#msg{min-height:0}aside{gap:6px}header div+div{padding:5px}}
+</style>
+<main><header><div><small>청주공업고등학교　/　AI설비과</small><h1>팩토리 패트롤 <b>⚡</b></h1></div><div>남은 시간　<strong id="time">60</strong> 초</div><div>복구　<strong id="count">0/3</strong></div><button id="play">미션 시작 ▶</button></header>
+<section><div><canvas width="900" height="504" id="map"></canvas>
+<footer><span>이동 <b>WASD · 방향키</b>　 정지 <b>Space</b>　 재가동 <b>Enter</b></span><button id="stop">✊ 정지</button><button id="run">🖐 재가동</button><button id="end">종료</button></footer></div>
+<aside><small>01　/　현장 무전</small><div id="msg">60초 안에 주황색 경고등이 깜빡이는 설비 3대를 복구하세요.</div>
+<small>02　/　모의 제어반</small><div id="lcd"></div><div id="lamp"></div>
+<small id="usb">USB 미연결 · 가상 실습</small><div id="camBox"><video muted playsinline id="video"></video><div id="hint">키보드 연습 모드</div></div><div id="scores">AI 카메라 꺼짐</div></aside></section>
+<div id="error" role="alert"></div><details><summary>손동작 AI · 아두이노 연결 설정</summary>
+<p>티처블머신 표준 이미지 모델에 START(손바닥), STOP(주먹), WAIT(빈 배경)를 학습하고 공유 주소를 넣으세요. 카메라가 켜지면 손동작 전용으로 전환됩니다. 설비 옆에서 90% 이상으로 1초 유지하세요.</p>
+<div class="row"><input id="url" placeholder="https://teachablemachine.withgoogle.com/models/…/"><button id="cam">카메라 시작</button><button id="serial">UNO 연결</button></div>
+<p>PC용 Chrome 또는 Edge에서 실행하세요. 모델을 불러오려면 인터넷이 필요합니다. UNO에는 PatrolBoard.ino를 먼저 올리고 시리얼 모니터를 닫으세요. 모드 변경이나 연결 해제 시 진행 중인 점검을 취소하고 대기로 돌아갑니다.</p></details>
+<p>실습 순서　① 경고등에 접근　 ② 주먹으로 정지　 ③ 자동 점검 완료까지 대기　 ④ 손바닥으로 재가동<br>교육용 모의 설비입니다. 실제 기계에 연결하지 마세요.</p></main>
+<script>
+const $=id=>document.getElementById(id),g=$('map').getContext('2d'),v=$('video'),keys=new Set()
+const machines=[ [132,115],[450,115],[768,115],[132,380],[450,380],[768,380] ].map(([x,y],i)=>({x,y,id:'M-0'+(i+1),bad:i%2===0}))
+const walls=[[275,22,32,160],[594,22,32,160],[275,322,32,160],[594,322,32,160],[157,232,112,40],[631,232,112,40]]
+let x=450,y=254,active=false,deadline=0,n=0,target=null,phase=0,until=0,state='0',pulse=0,ai=false,token=0,candidate='',since=0,lastAI=0,port=null,writer=null,busy=false,ready=false
+function send(){
+ if(!ready||busy||!writer)return
+ busy=true
+ const w=writer,s=state
+ w.write(new TextEncoder().encode(s)).catch(()=>{if(writer===w)lost()}).finally(()=>{busy=false;if(state!==s)send()})
+}
+function output(s){
+ const changed=state!==s;state=s
+ $('lcd').textContent='AI FACTORY   01\n'+['WAIT','RUNNING','STOP'][+s]
+ $('lamp').textContent=['⚫ 가동　⚫ 정지','🟢 가동　⚫ 정지','⚫ 가동　🔴 정지'][+s]
+ if(changed)send()
+}
+function reset(){phase=0;target=null;candidate='';output('0');keys.clear()}
+function finish(t){active=false;reset();$('msg').textContent=t;$('play').textContent='다시 도전 ▶'}
+$('play').onclick=()=>{
+ reset();x=450;y=254;n=0;active=true;deadline=performance.now()+60000
+ let pool=machines.slice();machines.forEach(m=>m.bad=false)
+ for(let i=0;i<3;i++)pool.splice(Math.floor(Math.random()*pool.length),1)[0].bad=true
+ $('count').textContent='0/3';$('play').textContent='처음부터 ↻';$('play').blur()
+}
+$('end').onclick=()=>finish('훈련 종료 · 다시 도전해 보세요.')
+function act(s){
+ let t=performance.now()
+ if(!active||!target||t>=deadline)return
+ if(!phase&&s==='STOP'){phase=1;until=t+1300;output('2')}
+ else if(phase===2&&s==='START'){
+ target.bad=false;phase=3;pulse=t+1200;output('1');$('count').textContent=++n+'/3'
+ }
+}
+$('run').onclick=()=>!ai&&act('START');$('stop').onclick=()=>!ai&&act('STOP')
+onkeydown=e=>{
+ if(e.target.tagName==='INPUT'||e.ctrlKey||e.metaKey||e.altKey)return
+ if(!active)return
+ if(['Space','Enter','KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code)){
+ e.preventDefault();keys.add(e.code)
+ if(!ai&&!e.repeat)act(e.code==='Space'?'STOP':e.code==='Enter'?'START':'')
+ }}
+onkeyup=e=>keys.delete(e.code);onblur=()=>keys.clear()
+document.onvisibilitychange=()=>{if(document.hidden&&active)finish('화면을 벗어나 훈련을 종료했습니다.')}
+function move(a,b){
+ if(a<38||a>862||b<47||b>462||walls.some(([l,u,w,h])=>a>l-13&&a<l+w+13&&b>u-14&&b<u+h+14)||machines.some(m=>Math.abs(a-m.x)<68&&Math.abs(b-m.y)<54))return
+ x=a;y=b
+}
+function tick(t,dt){
+ if(!active)return
+ $('time').textContent=Math.max(0,Math.ceil((deadline-t)/1000))
+ if(n<3&&t>=deadline)return finish('시간 종료! '+n+'대 복구 · 다음엔 가까운 설비부터 찾아보세요.')
+ if(ai&&t-lastAI>750&&phase!==3)reset()
+ if(phase===3&&t>=pulse){if(n===3)return finish('미션 성공! 설비 3대 모두 정상 가동 중입니다.');reset()}
+ const k=(a,b)=>+(keys.has('Key'+a)||keys.has('Arrow'+b)),dx=k('D','Right')-k('A','Left'),dy=k('S','Down')-k('W','Up'),d=dt*235/(Math.hypot(dx,dy)||1)
+ if(!phase){move(x+dx*d,y);move(x,y+dy*d)
+ let m=machines.find(m=>m.bad&&Math.hypot(x-m.x,y-m.y)<111)
+ if(m!==target){target=m;candidate=''}}
+ if(phase===1&&t>=until){phase=2;candidate=''}
+ $('msg').textContent=target?target.id+' · '+[ai?'주먹을 1초 유지하세요':'Space로 정지하세요','정지 완료! 자동 점검 중…',ai?'손바닥을 1초 펼치세요':'점검 완료! Enter로 재가동하세요','복구 성공!'][phase]:'주황색 경고등이 켜진 기계 가까이 이동하세요.'
+}
+function rect(x,y,w,h,c){g.fillStyle=c;g.fillRect(Math.round(x),Math.round(y),w,h)}
+function label(s,x,y,c,size=16){g.fillStyle=c;g.font='bold '+size+'px monospace';g.textAlign='center';g.fillText(s,x,y)}
+function draw(t){
+ rect(0,0,900,504,'#102239')
+ for(let j=0;j<12;j++)for(let i=0;i<22;i++){let a=10+i*40,b=12+j*40;rect(a,b,39,39,(i+j)%2?'#30435a':'#33475e');rect(a+3,b+3,2,2,'#536177')}
+ for(let i=22;i<870;i+=28)for(let j of [206,296])rect(i,j,16,3,'#c3a659')
+ for(let i of [12,875]){rect(i,12,13,480,'#182939');for(let j=22;j<488;j+=65)rect(i+4,j,5,34,'#66dcd9')}
+ for(let [a,b,w,h] of walls){
+ rect(a+6,b+8,w,h,'#192734');rect(a,b,w,h,'#132436');rect(a+3,b+3,w-6,h-8,'#60778a')
+ for(let i=5;i<w-5;i+=14)for(let j=5;j<h-5;j+=18)rect(a+i,b+j,9,12,'#293c51')
+ rect(a,b,w,5,'#ffbf50')}
+ for(let m of machines){
+ let a=m.x,b=m.y,c=m.bad?'#ff9552':'#54f4c4'
+ if(m===target){g.strokeStyle='#ffe67b';g.lineWidth=3;g.strokeRect(a-61,b-49,122,99)}
+ rect(a-49,b-33,106,82,'#162637');rect(a-52,b-39,104,78,'#101d30');rect(a-48,b-36,96,67,'#637f96');rect(a-48,b-36,96,7,'#a6bace')
+ rect(a-42,b-23,54,48,'#1b2c40');rect(a+18,b-23,24,48,'#34475e')
+ for(let i=0;i<4;i++)rect(a+22,b+i*5,16,2,'#14283c')
+ rect(a+22,b-17,16,10,c)
+ g.save();g.translate(a-15,b+1);if(!m.bad)g.rotate(t/540)
+ for(let i=0;i<8;i++){rect(-4,-20,8,12,'#8ba7b7');g.rotate(Math.PI/4)}
+ rect(-13,-13,26,26,'#8ba7b7');rect(-6,-6,12,12,'#23384d');g.restore()
+ rect(a-30,b+28,60,17,'#102135');label(m.id,a,b+41,'#eee',14)
+ if(m.bad){g.shadowBlur=18+12*Math.sin(t/150);g.shadowColor='#ff6700';rect(a-14,b-70,28,27,'#ff8739');g.shadowBlur=0;label('!',a,b-49,'#301a0b',23)}
+ }
+ const a=Math.round(x),b=Math.round(y)
+ rect(a-15,b+15,31,6,'#182839')
+ const sprite=['...yyyyy...','..yywyyyy..','..yyyyyyy..','.yyyyyyyyy.','..kssssk...','..ksksksk..','...sssss...','..oowowoo..','.koyyyyyok.','.sowooowos.','..kkkkkkk..','..kk...kk..']
+ sprite.forEach((r,j)=>[...r].forEach((z,i)=>{if(z!=='.')rect(a-22+i*4,b-30+j*4,4,4,({y:'#ffce44',w:'#fff9ce',k:'#0b182d',s:'#ffbe91',o:'#f86b27'})[z])}))
+ label('▼',a,b-34,'#7affea',17)
+}
+let prev=0
+function frame(t){tick(t,Math.min(.04,(t-prev)/1000));draw(t);prev=t;requestAnimationFrame(frame)}
+output('0');requestAnimationFrame(frame)
+function error(s){$('error').textContent=s}
+async function lost(){
+ const w=writer,p=port;ready=false;writer=port=null;reset()
+ $('usb').textContent='USB 미연결 · 가상 실습';$('serial').textContent='UNO 연결'
+ try{if(w){await w.write(new TextEncoder().encode('0'));w.releaseLock()}}catch{try{w.releaseLock()}catch{}}
+ try{await p?.close()}catch{}
+}
+$('serial').onclick=async()=>{
+ if(port)return lost()
+ if(!navigator.serial)return error('PC용 Chrome 또는 Edge에서 USB 권한을 확인하세요.')
+ $('serial').disabled=true;error('')
+ try{let p=await navigator.serial.requestPort();await p.open({baudRate:9600});port=p;writer=p.writable.getWriter()
+ p.ondisconnect=()=>{if(port===p){lost();error('USB 연결이 끊겼습니다.')}}
+ $('usb').textContent='UNO 시작 중…';await new Promise(r=>setTimeout(r,2000))
+ if(port===p){ready=true;send();$('usb').textContent='USB 연결 · 9600 baud';$('serial').textContent='연결 해제'}
+ }catch(e){lost();error('연결 실패 · 시리얼 모니터를 닫고 다시 연결하세요. '+e.message)}
+ finally{$('serial').disabled=false}
+}
+setInterval(()=>{if(ai&&performance.now()-lastAI>750)reset();send()},500)
+function off(){
+ token++;ai=false;reset();v.srcObject?.getTracks().forEach(t=>t.stop());v.srcObject=null
+ $('hint').hidden=false;$('cam').textContent='카메라 시작';$('scores').textContent='AI 카메라 꺼짐'
+}
+function lib(src){return new Promise((ok,no)=>{let s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>no(Error('인터넷 연결을 확인하세요.'));document.head.append(s)})}
+$('cam').onclick=async()=>{
+ if(ai)return off()
+ let u=$('url').value.trim().replace(/\/?$/,'/')
+ if(!/^https:\/\/teachablemachine\.withgoogle\.com\/models\/[\w-]+\/$/.test(u))return error('티처블머신 공유 모델 주소를 확인하세요.')
+ error('');$('cam').disabled=true;$('cam').textContent='모델 준비 중…'
+ try{
+ if(!window.tf)await lib('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.7.4/dist/tf.min.js')
+ if(!window.tmImage)await lib('https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8.5/dist/teachablemachine-image.min.js')
+ const model=await tmImage.load(u+'model.json',u+'metadata.json')
+ if(model.getClassLabels().slice().sort().join()!=='START,STOP,WAIT')throw Error('클래스 이름 START, STOP, WAIT를 확인하세요.')
+ v.srcObject=await navigator.mediaDevices.getUserMedia({video:true});await v.play()
+ let id=++token;reset();ai=true;lastAI=performance.now();$('cam').textContent='카메라 중지';$('hint').hidden=true
+ const fail=()=>{if(token===id){off();error('카메라 또는 AI 중단 · 키보드 모드로 돌아왔습니다.')}}
+ v.srcObject.getVideoTracks()[0].onended=fail
+ async function predict(){
+ if(id!==token)return
+ try{
+ const list=await model.predict(v,true)
+ if(id!==token)return
+ let now=performance.now()
+ if(now-lastAI>750)reset()
+ lastAI=now
+ let top=list.reduce((a,b)=>a.probability>b.probability?a:b)
+ $('scores').innerHTML=list.map(p=>'<span>'+p.className+'</span><progress max="1" value="'+p.probability+'"></progress> '+Math.round(p.probability*100)+'%').join('<br>')+'<br>최고 확률 · '+top.className
+ let name=top.probability>=.9?top.className:'WAIT'
+ if(name==='WAIT'){candidate='';output('0')}
+ else if(!target||phase===1||phase===3)candidate=''
+ else if(name!==candidate){candidate=name;since=now}
+ else if(now-since>=1000){act(name);candidate=''}
+ requestAnimationFrame(predict)
+ }catch{fail()}}
+ predict()
+ }catch(e){off();error('모델 주소와 카메라 권한을 확인하세요. '+e.message)}
+ finally{$('cam').disabled=false}
+}
+</script></html>
+
